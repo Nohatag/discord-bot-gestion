@@ -43,6 +43,43 @@ Le préfixe configuré est **`+`**.
 
 ---
 
+## 👑 Hiérarchie Buyers & Owners
+
+Deux niveaux d'accès suprêmes, **non modifiables par les autres membres du staff** :
+
+- **Buyer** — rang le plus élevé. Peut nommer/révoquer des **Buyers** et des **Owners**, et possède l'intégralité des commandes du bot.
+- **Owner** — co-propriétaire. Possède l'intégralité des commandes du bot, mais **ne peut pas** attribuer ni révoquer un Buyer.
+- **Manager** — gestionnaire délégué (rôle ou permission accordée par un Owner/Buyer).
+
+Commandes :
+- `+buyer / +addbuy <@membre|id>` : attribue le rang Buyer (Buyer uniquement).
+- `+unbuyer / +delbuy <@membre|id>` : révoque le rang Buyer (Buyer uniquement).
+- `+owner <@membre|id>` / `+unowner <@membre|id>` : ajoute ou retire un co-propriétaire (Buyer uniquement).
+- `+owners` : liste le fondateur et les co-propriétaires.
+- `+addmanager <@membre|id>` / `+delmanager <@membre|id>` : délègue ou retire un gestionnaire.
+- **Bypass total :** un Buyer ou un Owner ignore toutes les vérifications de permissions natives (Administrator, ManageGuild, BanMembers…), les commandes désactivées et les permissions personnalisées `+change`.
+
+Persistance : `owners`, `buyers` et `managers` sont écrits dans `data.json` à chaque modification.
+
+---
+
+## 🤖 Profil du Bot (Buyers & Owners uniquement)
+
+Personnalisation complète du compte Discord du bot. **Aucun autre membre ne peut utiliser ces commandes.**
+
+- `+botprofile` : panneau récapitulatif (pseudo, statut, activité, bio, fichiers locaux, dernière modification).
+- `+botavatar <lien | pièce jointe | image citée>` : change la photo de profil du bot.
+- `+botbanner <lien | pièce jointe | image citée>` : change la bannière du bot.
+- `+botname <pseudo>` : change le pseudo du bot (2 à 32 caractères).
+- `+botbio <texte | off>` : change ou vide la description (bio) du bot.
+- `+botactivity <playing|streaming|listening|watching|competing|custom> <texte> [url]` : définit l'activité affichée (`off` pour réinitialiser).
+- `+botstatus <online|idle|dnd|invisible>` : définit le statut de présence.
+- `+botreset` : remet activité et statut par défaut.
+
+**Sauvegarde locale :** les images sont écrites dans `assets/` (`bot-avatar.*`, `bot-banner.*`), les métadonnées et hash SHA-256 dans `data.json` (`botProfile`). Au démarrage, le bot ré-applique automatiquement l'activité, le statut, le pseudo, la bio, l'avatar et la bannière — sans re-uploader si le hash du fichier n'a pas changé (respect des rate-limits Discord).
+
+---
+
 ## 🛡️ Sécurité Anti-Raid & Dashboard (`+antiraid` / `+securite`)
 
 Ouvrez le **Dashboard Anti-Raid interactif** via `+antiraid` ou `+securite` pour activer/désactiver les modules en 1 clic :

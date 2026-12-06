@@ -20,6 +20,7 @@ import http from 'http';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 
 dotenv.config();
 
@@ -138,6 +139,23 @@ const loadData = () => {
             categoryId: null,
             membersChannelId: null,
             voiceChannelId: null
+        },
+        botProfile: {
+            username: null,
+            bio: null,
+            status: 'online',
+            activity: {
+                type: null,
+                name: null,
+                url: null
+            },
+            avatarFile: null,
+            avatarHash: null,
+            bannerFile: null,
+            bannerHash: null,
+            bannerMime: null,
+            updatedBy: null,
+            updatedAt: null
         }
     };
 
@@ -181,7 +199,15 @@ const loadData = () => {
             autoPublish: Array.isArray(parsed.autoPublish) ? parsed.autoPublish : defaults.autoPublish,
             autoReact: parsed.autoReact || defaults.autoReact,
             captchaConfig: { ...defaults.captchaConfig, ...(parsed.captchaConfig || {}) },
-            counterConfig: { ...defaults.counterConfig, ...(parsed.counterConfig || {}) }
+            counterConfig: { ...defaults.counterConfig, ...(parsed.counterConfig || {}) },
+            botProfile: {
+                ...defaults.botProfile,
+                ...(parsed.botProfile || {}),
+                activity: {
+                    ...defaults.botProfile.activity,
+                    ...((parsed.botProfile && parsed.botProfile.activity) || {})
+                }
+            }
         };
     } catch (e) {
         console.error('[DATABASE] Erreur de lecture de data.json, utilisation des valeurs par défaut:', e);
@@ -217,7 +243,8 @@ const db = {
     autoPublish: initialData.autoPublish,
     autoReact: initialData.autoReact,
     captchaConfig: initialData.captchaConfig,
-    counterConfig: initialData.counterConfig
+    counterConfig: initialData.counterConfig,
+    botProfile: initialData.botProfile
 };
 
 // Registres volatils pour l'anti-panic (détection de départs massifs en temps réel)
@@ -252,7 +279,8 @@ const saveData = () => {
             autoPublish: db.autoPublish,
             autoReact: db.autoReact,
             captchaConfig: db.captchaConfig,
-            counterConfig: db.counterConfig
+            counterConfig: db.counterConfig,
+            botProfile: db.botProfile
         };
         fs.writeFileSync(DATA_FILE, JSON.stringify(payload, null, 2), 'utf-8');
     } catch (err) {
@@ -1240,6 +1268,20 @@ const generateHelpData = () => {
                 { name: `\`${PREFIX}unbl <id>\``, value: 'Retire un membre de la blacklist globale.', inline: false }
             ]
         },
+        botprofile: {
+            title: '🤖 Module : Profil du Bot (Buyers & Owners)',
+            description: 'Personnalisation complète du compte du bot. Réservé aux Buyers et aux Owners.',
+            fields: [
+                { name: `\`${PREFIX}botprofile\``, value: 'Affiche la configuration actuelle du profil du bot.', inline: false },
+                { name: `\`${PREFIX}botavatar <lien|image>\``, value: 'Change la photo de profil du bot (sauvegardée en local dans /assets).', inline: false },
+                { name: `\`${PREFIX}botbanner <lien|image>\``, value: 'Change la bannière du bot (sauvegardée en local dans /assets).', inline: false },
+                { name: `\`${PREFIX}botname <pseudo>\``, value: 'Change le pseudo du bot (2 à 32 caractères).', inline: false },
+                { name: `\`${PREFIX}botbio <texte|off>\``, value: 'Modifie ou vide la description (bio) du bot.', inline: false },
+                { name: `\`${PREFIX}botactivity <type> <texte> [url]\``, value: 'Définit l\'activité (playing, streaming, listening, watching, competing, custom).', inline: false },
+                { name: `\`${PREFIX}botstatus <online|idle|dnd|invisible>\``, value: 'Définit le statut de présence du bot.', inline: false },
+                { name: `\`${PREFIX}botreset\``, value: 'Remet l\'activité et le statut par défaut.', inline: false }
+            ]
+        },
         logs: {
             title: '📁 Module : Logs & Traçabilité Complète',
             description: 'Surveillance et archivage de toutes les actions du serveur dans des salons dédiés.',
@@ -1348,6 +1390,11 @@ const generateHelpData = () => {
                     .setValue('hierarchy')
                     .setEmoji('👑'),
                 new StringSelectMenuOptionBuilder()
+                    .setLabel('Profil du Bot')
+                    .setDescription('Avatar, bannière, bio, activité, statut')
+                    .setValue('botprofile')
+                    .setEmoji('🤖'),
+                new StringSelectMenuOptionBuilder()
                     .setLabel('Logs & Traçabilité')
                     .setDescription('Autologs, mod, messages, vocaux, etc.')
                     .setValue('logs')
@@ -1373,14 +1420,162 @@ const generateHelpData = () => {
     return { categories, menu };
 };
 
+// ═══════════════════════════════════════════════════════════════════════════
+// MODULE PROFIL DU BOT — ressources locales, hash de sécurité et ré-application
+// ═══════════════════════════════════════════════════════════════════════════
+
+const ASSETS_DIR = path.resolve('assets');
+
+const IMAGE_MIME_EXT = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/gif': 'gif',
+    'image/webp': 'webp'
+};
+
+const EXT_IMAGE_MIME = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp'
+};
+
+const bufferHash = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
+
+const ACTIVITY_TYPES = {
+    playing: 0, joue: 0, game: 0,
+    streaming: 1, stream: 1, live: 1,
+    listening: 2, ecoute: 2, écoute: 2,
+    watching: 3, regarde: 3, regarde_: 3,
+    custom: 4, perso: 4,
+    competing: 5, competition: 5, compétition: 5
+};
+
+const ACTIVITY_NAMES = {
+    0: 'Joue à',
+    1: 'En direct sur',
+    2: 'Écoute',
+    3: 'Regarde',
+    4: 'Statut personnalisé',
+    5: 'Participe à'
+};
+
+// Récupère une image depuis une pièce jointe, un message cité ou un lien direct
+const resolveImageBuffer = async (message, args) => {
+    const attachments = [...message.attachments.values()];
+
+    if (message.reference && message.reference.messageId) {
+        const replied = await message.fetchReference().catch(() => null);
+        if (replied) attachments.push(...replied.attachments.values());
+    }
+
+    if (attachments.length > 0) {
+        const file = attachments[0];
+        const response = await fetch(file.url);
+        if (!response.ok) throw new Error(`Téléchargement de la pièce jointe impossible (HTTP ${response.status}).`);
+        const extFromName = path.extname(file.name || '').replace('.', '').toLowerCase();
+        const extFromType = IMAGE_MIME_EXT[(file.contentType || '').toLowerCase()];
+        const ext = extFromName || extFromType || 'png';
+        if (!EXT_IMAGE_MIME[ext]) throw new Error('Format non supporté. Utilisez png, jpg, gif ou webp.');
+        return { buffer: Buffer.from(await response.arrayBuffer()), ext, source: file.url };
+    }
+
+    const link = args.find(arg => /^https?:\/\//i.test(arg));
+    if (link) {
+        const response = await fetch(link);
+        if (!response.ok) throw new Error(`Téléchargement impossible depuis ce lien (HTTP ${response.status}).`);
+        const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const ext = IMAGE_MIME_EXT[contentType];
+        if (!ext) throw new Error('Ce lien ne pointe pas vers une image valide (png, jpg, gif ou webp).');
+        return { buffer: Buffer.from(await response.arrayBuffer()), ext, source: link };
+    }
+
+    return null;
+};
+
+// Écrit le fichier dans /assets et supprime l'ancienne version du même type
+const saveAssetFile = (buffer, ext, baseName) => {
+    fs.mkdirSync(ASSETS_DIR, { recursive: true });
+    for (const entry of fs.readdirSync(ASSETS_DIR)) {
+        if (entry.startsWith(`${baseName}.`)) {
+            fs.unlinkSync(path.join(ASSETS_DIR, entry));
+        }
+    }
+    const target = path.join(ASSETS_DIR, `${baseName}.${ext}`);
+    fs.writeFileSync(target, buffer);
+    return path.relative(process.cwd(), target);
+};
+
+// Ré-applique le profil sauvegardé au démarrage (activité, statut, pseudo, bio, avatar, bannière)
+const applyStoredBotProfile = async () => {
+    const profile = db.botProfile || {};
+    const fallbackActivity = { name: `${db.prefix || PREFIX}help · Supreme Gestion`, type: 3 };
+
+    const activity = profile.activity && profile.activity.name
+        ? {
+            name: profile.activity.name,
+            type: profile.activity.type ?? 0,
+            ...(profile.activity.type === 1 && profile.activity.url ? { url: profile.activity.url } : {})
+        }
+        : fallbackActivity;
+
+    client.user.setPresence({
+        activities: [activity],
+        status: profile.status || 'online'
+    });
+
+    if (profile.username && client.user.username !== profile.username) {
+        await client.user.setUsername(profile.username)
+            .catch(e => console.error('[BOT-PROFILE] Pseudo non appliqué :', e.message));
+    }
+
+    if (profile.bio) {
+        const application = client.application ?? await client.application.fetch().catch(() => null);
+        if (application && application.description !== profile.bio) {
+            await application.edit({ description: profile.bio })
+                .catch(e => console.error('[BOT-PROFILE] Bio non appliquée :', e.message));
+        }
+    }
+
+    if (profile.avatarFile && profile.avatarHash) {
+        const avatarPath = path.resolve(profile.avatarFile);
+        if (fs.existsSync(avatarPath)) {
+            const buffer = fs.readFileSync(avatarPath);
+            if (bufferHash(buffer) !== profile.avatarHash) {
+                await client.user.setAvatar(buffer)
+                    .then(() => {
+                        profile.avatarHash = bufferHash(buffer);
+                        saveData();
+                    })
+                    .catch(e => console.error('[BOT-PROFILE] Avatar non appliqué :', e.message));
+            }
+        }
+    }
+
+    if (profile.bannerFile && profile.bannerHash) {
+        const bannerPath = path.resolve(profile.bannerFile);
+        if (fs.existsSync(bannerPath)) {
+            const buffer = fs.readFileSync(bannerPath);
+            if (bufferHash(buffer) !== profile.bannerHash) {
+                const mime = profile.bannerMime || 'image/png';
+                await client.rest.patch('/users/@me', {
+                    body: { banner: `data:${mime};base64,${buffer.toString('base64')}` }
+                }).then(() => {
+                    profile.bannerHash = bufferHash(buffer);
+                    saveData();
+                }).catch(e => console.error('[BOT-PROFILE] Bannière non appliquée :', e.message));
+            }
+        }
+    }
+};
+
 // ─── INITIALISATION CLIENT ────────────────────────────────────────────────
 client.once('ready', () => {
     console.log(`[SUPREME-GESTION] Initialisé. Connecté sous ${client.user.tag}`);
     console.log(`[DATABASE] Données persistantes synchronisées avec ${DATA_FILE}`);
-    client.user.setPresence({
-        activities: [{ name: `${db.prefix || PREFIX}help · Supreme Gestion`, type: 3 }],
-        status: 'online'
-    });
+    applyStoredBotProfile().catch(e => console.error('[BOT-PROFILE] Erreur de restauration :', e.message));
 
     // Mise à jour périodique des compteurs de membres / vocaux (+counter)
     setInterval(() => {
@@ -1750,6 +1945,7 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
 
 // ─── GESTION DES INTERACTIONS : GHOST-JOIN, WELCOME, AUTOROLE, TICKETS, CAPTCHA ────
 client.on('interactionCreate', async (interaction) => {
+    const hasInteractionPermission = (flag) => (interaction.member ? isBuyer(interaction.user.id, interaction.guild) || interaction.member.permissions.has(flag) : false);
     // ═══════════════════════════════════════════════════════════════════════
     // CAPTCHA : INTERACTION DE VÉRIFICATION (+captcha)
     // ═══════════════════════════════════════════════════════════════════════
@@ -1820,7 +2016,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // 1. Sélection multi-salons de Ghost-Join
     if (interaction.isChannelSelectMenu() && interaction.customId === 'ghostjoin_select_channels') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.ManageGuild)) {
             return interaction.reply({ content: '⛔ Accès refusé.', ephemeral: true });
         }
         db.ghostJoinConfig.channels = interaction.values;
@@ -1832,7 +2028,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // 2. Boutons d'action du panneau Ghost-Join
     if (interaction.isButton() && interaction.customId.startsWith('ghostjoin_btn_')) {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.ManageGuild)) {
             return interaction.reply({ content: '⛔ Accès refusé.', ephemeral: true });
         }
 
@@ -1881,7 +2077,7 @@ client.on('interactionCreate', async (interaction) => {
     // ═══════════════════════════════════════════════════════════════════════
 
     if (interaction.isRoleSelectMenu() && interaction.customId === 'autorole_select_role') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.ManageRoles)) {
             return interaction.reply({ content: '⛔ Accès refusé.', ephemeral: true });
         }
         const selectedId = interaction.values[0];
@@ -1895,7 +2091,7 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     if (interaction.isButton() && interaction.customId === 'autorole_btn_disable') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.ManageRoles)) {
             return interaction.reply({ content: '⛔ Accès refusé.', ephemeral: true });
         }
         db.autoRoleId = null;
@@ -1910,7 +2106,7 @@ client.on('interactionCreate', async (interaction) => {
     // ═══════════════════════════════════════════════════════════════════════
 
     if (interaction.isButton() && interaction.customId.startsWith('wlc_btn_')) {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.ManageGuild)) {
             return interaction.reply({ content: '⛔ Accès réservé aux gestionnaires du serveur.', ephemeral: true });
         }
 
@@ -2003,7 +2199,7 @@ client.on('interactionCreate', async (interaction) => {
     // ═══════════════════════════════════════════════════════════════════════
 
     if (interaction.isButton() && interaction.customId.startsWith('cfg_btn_')) {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator)) {
             return interaction.reply({ content: '⛔ Accès réservé aux administrateurs.', ephemeral: true });
         }
 
@@ -2560,7 +2756,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // 1. +set addrole : Sélection du rôle
     if (interaction.isRoleSelectMenu() && interaction.customId === 'set_addrole_select_role') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.addRole = interaction.values[0];
@@ -2572,7 +2768,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // +set addrole : Reset
     if (interaction.isButton() && interaction.customId === 'set_addrole_btn_reset') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.addRole = null;
@@ -2584,7 +2780,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // 2. +set delrole : Sélection du rôle
     if (interaction.isRoleSelectMenu() && interaction.customId === 'set_delrole_select_role') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.delRole = interaction.values[0];
@@ -2596,7 +2792,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // +set delrole : Reset
     if (interaction.isButton() && interaction.customId === 'set_delrole_btn_reset') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.delRole = null;
@@ -2608,7 +2804,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // 3. +set derank : Rôle Autorisé
     if (interaction.isRoleSelectMenu() && interaction.customId === 'set_derank_select_allowed') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.derankAllowed = interaction.values[0];
@@ -2620,7 +2816,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // +set derank : Rôle Protégé (Non retiré)
     if (interaction.isRoleSelectMenu() && interaction.customId === 'set_derank_select_protected') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.derankProtected = interaction.values[0];
@@ -2632,7 +2828,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // +set derank : Vider Rôle Protégé (retirer tout)
     if (interaction.isButton() && interaction.customId === 'set_derank_btn_clear_protected') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.derankProtected = null;
@@ -2644,7 +2840,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // +set derank : Reset Rôle Autorisé
     if (interaction.isButton() && interaction.customId === 'set_derank_btn_reset_allowed') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         db.rolePerms.derankAllowed = null;
@@ -2659,7 +2855,7 @@ client.on('interactionCreate', async (interaction) => {
     // ═══════════════════════════════════════════════════════════════════════
 
     if (interaction.isButton() && interaction.customId.startsWith('antiraid_toggle_')) {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
 
@@ -2686,7 +2882,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // Ouverture du panneau Panic depuis le dashboard Anti-Raid
     if (interaction.isButton() && interaction.customId === 'antiraid_open_panic') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
         const panicPanel = await buildPanicConfigEmbed(interaction.guild);
@@ -2695,7 +2891,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // Interactions du panneau dédié +panic
     if (interaction.isButton() && interaction.customId.startsWith('panic_btn_')) {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
 
@@ -2759,7 +2955,7 @@ client.on('interactionCreate', async (interaction) => {
 
     // Soumission du Modal de configuration Panic
     if (interaction.isModalSubmit() && interaction.customId === 'modal_config_panic') {
-        if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
+        if (!hasInteractionPermission(PermissionsBitField.Flags.Administrator) && interaction.user.id !== interaction.guild.ownerId) {
             return interaction.reply({ content: '⛔ Accès refusé. Permission Administrateur requise.', ephemeral: true });
         }
 
@@ -2830,6 +3026,9 @@ client.on('messageCreate', async (message) => {
     const cmd = args.shift()?.toLowerCase();
     if (!cmd) return;
 
+    // Bypass total : les Buyers et Owners disposent de toutes les commandes
+    const hasBotPermission = (flag) => isBuyer(message.author.id, message.guild) || message.member.permissions.has(flag);
+
     // 4. Vérification commandes désactivées (+listoff)
     if (db.disabledCommands && db.disabledCommands.includes(cmd)) {
         if (!isOwner(message.author.id, message.guild)) {
@@ -2841,7 +3040,7 @@ client.on('messageCreate', async (message) => {
     if (db.commandPerms && db.commandPerms[cmd]) {
         const targetPermOrRole = db.commandPerms[cmd];
         const hasRole = message.member.roles.cache.has(targetPermOrRole);
-        const hasPerm = PermissionsBitField.Flags[targetPermOrRole] && message.member.permissions.has(PermissionsBitField.Flags[targetPermOrRole]);
+        const hasPerm = PermissionsBitField.Flags[targetPermOrRole] && hasBotPermission(PermissionsBitField.Flags[targetPermOrRole]);
         if (!hasRole && !hasPerm && !isOwner(message.author.id, message.guild)) {
             return replyPermissionDenied(message, `Cette commande requiert le rôle ou la permission \`${targetPermOrRole}\`.`);
         }
@@ -2895,7 +3094,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── COMMANDE : +set ghostjoin / +ghostjoin ───────────────────────────
     if ((cmd === 'set' && args[0]?.toLowerCase() === 'ghostjoin') || cmd === 'ghostjoin') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageGuild)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `MANAGE_GUILD` requise.' })] });
         }
 
@@ -2938,7 +3137,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── COMMANDE : +set autorole / +autorole ─────────────────────────────
     if ((cmd === 'set' && args[0]?.toLowerCase() === 'autorole') || cmd === 'autorole') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageRoles)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `MANAGE_ROLES` requise.' })] });
         }
 
@@ -2978,7 +3177,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── COMMANDE : +massivrole <id_rôle ou mention> ──────────────────────
     if (cmd === 'massivrole' || cmd === 'massrole') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise pour l\'attribution massive.' })] });
         }
 
@@ -3052,7 +3251,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── COMMANDE : SET WELCOME (+set welcome [#salon] [message]) ──────────
     if (cmd === 'set' && args[0]?.toLowerCase() === 'welcome') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageGuild)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `MANAGE_GUILD` requise.' })] });
         }
 
@@ -3098,7 +3297,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'welcome' || cmd === 'setwelcome') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageGuild)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         }
 
@@ -3414,7 +3613,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── COMMANDE : TICKET & GESTION DES CATÉGORIES ───────────────────────
     if (cmd === 'ticket' || cmd === 'tickets') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
 
@@ -3564,7 +3763,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── MODÉRATION : BAN / TEMPBAN / UNBAN ───────────────────────────────
     if (cmd === 'ban') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.BanMembers)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `BAN_MEMBERS` requise.' })] });
         }
         const target = message.mentions.members.first();
@@ -3583,7 +3782,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'tempban') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.BanMembers)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         }
         const target = message.mentions.members.first();
@@ -3612,7 +3811,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'unban') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.BanMembers)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         }
         const id = args[0];
@@ -3628,7 +3827,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── MODÉRATION : KICK / MUTE / UNMUTE ────────────────────────────────
     if (cmd === 'kick') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.KickMembers)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         }
         const target = message.mentions.members.first();
@@ -3647,7 +3846,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'mute' || cmd === 'tempmute') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ModerateMembers)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         }
         const target = message.mentions.members.first();
@@ -3669,7 +3868,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'unmute') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ModerateMembers)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         }
         const target = message.mentions.members.first();
@@ -3751,7 +3950,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'clear') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageMessages)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageMessages)) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `MANAGE_MESSAGES` requise.' })] });
         }
         const count = parseInt(args[0], 10);
@@ -3774,35 +3973,35 @@ client.on('messageCreate', async (message) => {
 
     // ─── SALONS & SÉCURITÉ ────────────────────────────────────────────────
     if (cmd === 'lock') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const channel = message.mentions.channels.first() || message.channel;
         await channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: false });
         return message.reply({ embeds: [makeEmbed({ color: COLORS.WARNING, title: '🔒 Salon Verrouillé', description: `Écriture bloquée dans ${channel}.` })] });
     }
 
     if (cmd === 'unlock') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const channel = message.mentions.channels.first() || message.channel;
         await channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: null });
         return message.reply({ embeds: [makeEmbed({ color: COLORS.SUCCESS, title: '🔓 Salon Déverrouillé', description: `Écriture rétablie dans ${channel}.` })] });
     }
 
     if (cmd === 'hide') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const channel = message.mentions.channels.first() || message.channel;
         await channel.permissionOverwrites.edit(message.guild.roles.everyone, { ViewChannel: false });
         return message.reply({ embeds: [makeEmbed({ color: COLORS.WARNING, title: '👁️ Salon Masqué', description: `Visibilité désactivée pour ${channel}.` })] });
     }
 
     if (cmd === 'unhide') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const channel = message.mentions.channels.first() || message.channel;
         await channel.permissionOverwrites.edit(message.guild.roles.everyone, { ViewChannel: null });
         return message.reply({ embeds: [makeEmbed({ color: COLORS.SUCCESS, title: '👁️ Salon Visible', description: `Visibilité restaurée pour ${channel}.` })] });
     }
 
     if (cmd === 'renew' || cmd === 'nuke') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const channel = message.channel;
         const position = channel.position;
         const cloned = await channel.clone();
@@ -3819,7 +4018,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'slowmode') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageChannels)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const sec = parseInt(args[0], 10);
         if (isNaN(sec) || sec < 0 || sec > 21600) return message.reply({ embeds: [makeEmbed({ color: COLORS.WARNING, title: '⚠️ Syntaxe', description: `Usage : \`${PREFIX}slowmode <0-21600>\`` })] });
         await message.channel.setRateLimitPerUser(sec);
@@ -3828,7 +4027,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── SÉCURITÉ ANTI-RAID & MODULES DÉFENSE ───────────────────────────────
     if (cmd === 'antiraid' || cmd === 'securite') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const sub = args[0]?.toLowerCase();
@@ -3850,7 +4049,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antispam') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3862,7 +4061,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antilink') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3874,7 +4073,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antibot') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3886,7 +4085,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antimention' || cmd === 'massmention') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3907,7 +4106,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antichannel') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3919,7 +4118,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antirole') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3931,7 +4130,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'antiban' || cmd === 'antimassban') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const state = args[0]?.toLowerCase();
@@ -3943,7 +4142,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'panic' || cmd === 'antipanic') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
 
@@ -4015,7 +4214,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── CONFIGURATION DES PERMISSIONS (+set addrole / delrole / derank) ──
     if ((cmd === 'set' && args[0]?.toLowerCase() === 'addrole') || cmd === 'setaddrole') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const panel = buildAddRoleConfigEmbed(message.guild);
@@ -4023,7 +4222,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if ((cmd === 'set' && args[0]?.toLowerCase() === 'delrole') || cmd === 'setdelrole') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const panel = buildDelRoleConfigEmbed(message.guild);
@@ -4031,7 +4230,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if ((cmd === 'set' && args[0]?.toLowerCase() === 'derank') || cmd === 'setderank') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission `ADMINISTRATOR` requise.' })] });
         }
         const panel = buildDerankConfigEmbed(message.guild);
@@ -4040,7 +4239,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── GESTION DES RÔLES : +addrole (id role) (id mec) ──────────────────
     if (cmd === 'addrole') {
-        const canAdd = message.member.permissions.has(PermissionsBitField.Flags.Administrator)
+        const canAdd = hasBotPermission(PermissionsBitField.Flags.Administrator)
             || message.author.id === message.guild.ownerId
             || (db.rolePerms.addRole && message.member.roles.cache.has(db.rolePerms.addRole));
 
@@ -4102,7 +4301,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── GESTION DES RÔLES : +delrole (id role) (id mec) ──────────────────
     if (cmd === 'delrole') {
-        const canDel = message.member.permissions.has(PermissionsBitField.Flags.Administrator)
+        const canDel = hasBotPermission(PermissionsBitField.Flags.Administrator)
             || message.author.id === message.guild.ownerId
             || (db.rolePerms.delRole && message.member.roles.cache.has(db.rolePerms.delRole));
 
@@ -4153,7 +4352,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── GESTION DES RÔLES : +derank @membre ──────────────────────────────
     if (cmd === 'derank') {
-        const canDerank = message.member.permissions.has(PermissionsBitField.Flags.Administrator)
+        const canDerank = hasBotPermission(PermissionsBitField.Flags.Administrator)
             || message.author.id === message.guild.ownerId
             || (db.rolePerms.derankAllowed && message.member.roles.cache.has(db.rolePerms.derankAllowed));
 
@@ -4216,8 +4415,8 @@ client.on('messageCreate', async (message) => {
 
     // ─── GESTION DES RÔLES : +blrank (id role) (id mec) ──────────────────
     if (cmd === 'blrank' || cmd === 'roleblacklist' || cmd === 'blacklistrank') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageRoles) &&
-            !message.member.permissions.has(PermissionsBitField.Flags.Administrator) &&
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageRoles) &&
+            !hasBotPermission(PermissionsBitField.Flags.Administrator) &&
             message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise pour blacklister un rôle.' })] });
         }
@@ -4330,8 +4529,8 @@ client.on('messageCreate', async (message) => {
 
     // ─── GESTION DES RÔLES : +unblrank (id role) (id mec) ────────────────
     if (cmd === 'unblrank' || cmd === 'unblacklistrank') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageRoles) &&
-            !message.member.permissions.has(PermissionsBitField.Flags.Administrator) &&
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageRoles) &&
+            !hasBotPermission(PermissionsBitField.Flags.Administrator) &&
             message.author.id !== message.guild.ownerId) {
             return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise pour dé-blacklister un rôle.' })] });
         }
@@ -4380,7 +4579,7 @@ client.on('messageCreate', async (message) => {
     }
 
     if (cmd === 'nick') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageNicknames)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageNicknames)) return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Accès refusé', description: 'Permission requise.' })] });
         const target = message.mentions.members.first();
         const newNick = args.slice(1).join(' ');
         if (!target) return message.reply({ embeds: [makeEmbed({ color: COLORS.WARNING, title: '⚠️ Syntaxe', description: `Usage : \`${PREFIX}nick @membre [nouveau_pseudo]\`` })] });
@@ -4676,6 +4875,369 @@ client.on('messageCreate', async (message) => {
     }
 
     // ═══════════════════════════════════════════════════════════════════════
+    // MODULE PROFIL DU BOT (+botavatar, +botbanner, +botname, +botbio,
+    // +botactivity, +botstatus, +botprofile, +botreset)
+    // Accès strictement réservé aux Buyers et aux Owners.
+    // ═══════════════════════════════════════════════════════════════════════
+
+    const BOT_PROFILE_COMMANDS = [
+        'botavatar', 'setavatar', 'setpdp', 'botpp', 'setbotavatar',
+        'botbanner', 'setbanner', 'setbanniere', 'botbanniere',
+        'botname', 'setbotname', 'botusername', 'setusername',
+        'botbio', 'setbio', 'botdesc', 'setdescription',
+        'botactivity', 'setactivity',
+        'botstatus', 'setstatus',
+        'botprofile', 'botprofil', 'botconfig',
+        'botreset', 'resetbotprofile'
+    ];
+
+    if (BOT_PROFILE_COMMANDS.includes(cmd)) {
+        if (!isBuyer(message.author.id, message.guild)) {
+            return replyPermissionDenied(message, 'Seuls les Buyers et les Owners ont accès à la modification du profil du bot.');
+        }
+
+        db.botProfile = db.botProfile || {};
+
+        // ─── +botavatar <image | lien | pièce jointe> ──────────────────────
+        if (['botavatar', 'setavatar', 'setpdp', 'botpp', 'setbotavatar'].includes(cmd)) {
+            const image = await resolveImageBuffer(message, args).catch(e => ({ error: e.message }));
+            if (!image || image.error) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.WARNING,
+                        title: '⚠️ Syntaxe',
+                        description: `Usage : \`${PREFIX}${cmd} <lien | pièce jointe | image citée>\`\nExemple : \`${PREFIX}${cmd} https://exemple.com/avatar.png\``
+                    })]
+                });
+            }
+
+            try {
+                await client.user.setAvatar(image.buffer);
+            } catch (e) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.DANGER,
+                        title: '⛔ Avatar refusé par Discord',
+                        description: `Raison : \`${e.message}\`\n*Discord limite les changements d'avatar (environ 5 par 10 minutes).*`
+                    })]
+                });
+            }
+
+            const filePath = saveAssetFile(image.buffer, image.ext, 'bot-avatar');
+            db.botProfile.avatarFile = filePath;
+            db.botProfile.avatarHash = bufferHash(image.buffer);
+            db.botProfile.updatedBy = message.author.id;
+            db.botProfile.updatedAt = new Date().toISOString();
+            saveData();
+
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '🖼️ Avatar du Bot Mis à Jour',
+                    description: `L'avatar du bot a été remplacé et sauvegardé en local (\`${filePath}\`).\n👤 Par : ${message.author}`,
+                    thumbnail: client.user.displayAvatarURL({ size: 1024 })
+                })]
+            });
+        }
+
+        // ─── +botbanner <image | lien | pièce jointe> ──────────────────────
+        if (['botbanner', 'setbanner', 'setbanniere', 'botbanniere'].includes(cmd)) {
+            const image = await resolveImageBuffer(message, args).catch(e => ({ error: e.message }));
+            if (!image || image.error) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.WARNING,
+                        title: '⚠️ Syntaxe',
+                        description: `Usage : \`${PREFIX}${cmd} <lien | pièce jointe | image citée>\`\nExemple : \`${PREFIX}${cmd} https://exemple.com/banniere.png\``
+                    })]
+                });
+            }
+
+            const mime = EXT_IMAGE_MIME[image.ext] || 'image/png';
+            try {
+                await client.rest.patch('/users/@me', {
+                    body: { banner: `data:${mime};base64,${image.buffer.toString('base64')}` }
+                });
+            } catch (e) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.DANGER,
+                        title: '⛔ Bannière refusée',
+                        description: `Raison : \`${e.message}\`\n*La bannière de bot n'est disponible que si le profil du bot est éligible côté Discord.*`
+                    })]
+                });
+            }
+
+            const filePath = saveAssetFile(image.buffer, image.ext, 'bot-banner');
+            db.botProfile.bannerFile = filePath;
+            db.botProfile.bannerHash = bufferHash(image.buffer);
+            db.botProfile.bannerMime = mime;
+            db.botProfile.updatedBy = message.author.id;
+            db.botProfile.updatedAt = new Date().toISOString();
+            saveData();
+
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '🎨 Bannière du Bot Mise à Jour',
+                    description: `La bannière du bot a été remplacée et sauvegardée en local (\`${filePath}\`).\n👤 Par : ${message.author}`
+                })]
+            });
+        }
+
+        // ─── +botname <nouveau pseudo> ─────────────────────────────────────
+        if (['botname', 'setbotname', 'botusername', 'setusername'].includes(cmd)) {
+            const newName = args.join(' ').trim();
+            if (!newName || newName.toLowerCase() === 'off') {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.WARNING,
+                        title: '⚠️ Syntaxe',
+                        description: `Usage : \`${PREFIX}${cmd} <nouveau_pseudo>\` (2 à 32 caractères)`
+                    })]
+                });
+            }
+            if (newName.length < 2 || newName.length > 32) {
+                return message.reply({
+                    embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Erreur', description: 'Le pseudo doit contenir entre 2 et 32 caractères.' })]
+                });
+            }
+
+            try {
+                await client.user.setUsername(newName);
+            } catch (e) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.DANGER,
+                        title: '⛔ Pseudo refusé par Discord',
+                        description: `Raison : \`${e.message}\`\n*Discord limite les changements de pseudo (environ 2 par heure).*`
+                    })]
+                });
+            }
+
+            db.botProfile.username = newName;
+            db.botProfile.updatedBy = message.author.id;
+            db.botProfile.updatedAt = new Date().toISOString();
+            saveData();
+
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '✏️ Pseudo du Bot Mis à Jour',
+                    description: `Le bot s'appelle désormais **${newName}**.\n👤 Par : ${message.author}`
+                })]
+            });
+        }
+
+        // ─── +botbio <texte | off> ─────────────────────────────────────────
+        if (['botbio', 'setbio', 'botdesc', 'setdescription'].includes(cmd)) {
+            const bio = args.join(' ').trim();
+
+            if (!bio || bio.toLowerCase() === 'off') {
+                try {
+                    await client.application.edit({ description: '' });
+                } catch (e) {
+                    return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Erreur', description: `Bio non modifiée : \`${e.message}\`` })] });
+                }
+                db.botProfile.bio = null;
+                db.botProfile.updatedBy = message.author.id;
+                db.botProfile.updatedAt = new Date().toISOString();
+                saveData();
+                return message.reply({ embeds: [makeEmbed({ color: COLORS.SUCCESS, title: '🧹 Bio Réinitialisée', description: 'La description (bio) du bot a été vidée.' })] });
+            }
+
+            const cleanBio = bio.slice(0, 190);
+            try {
+                await client.application.edit({ description: cleanBio });
+            } catch (e) {
+                return message.reply({ embeds: [makeEmbed({ color: COLORS.DANGER, title: '⛔ Bio refusée', description: `Raison : \`${e.message}\`` })] });
+            }
+
+            db.botProfile.bio = cleanBio;
+            db.botProfile.updatedBy = message.author.id;
+            db.botProfile.updatedAt = new Date().toISOString();
+            saveData();
+
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '📝 Bio du Bot Mise à Jour',
+                    description: `> ${cleanBio}\n\n👤 Par : ${message.author}`
+                })]
+            });
+        }
+
+        // ─── +botactivity <type> <texte> [url] ─────────────────────────────
+        if (['botactivity', 'setactivity'].includes(cmd)) {
+            const sub = args[0]?.toLowerCase();
+
+            if (!sub || sub === 'off' || sub === 'reset') {
+                client.user.setPresence({
+                    activities: [{ name: `${db.prefix || PREFIX}help · Supreme Gestion`, type: 3 }],
+                    status: db.botProfile.status || 'online'
+                });
+                db.botProfile.activity = { type: null, name: null, url: null };
+                db.botProfile.updatedBy = message.author.id;
+                db.botProfile.updatedAt = new Date().toISOString();
+                saveData();
+                return message.reply({ embeds: [makeEmbed({ color: COLORS.SUCCESS, title: '🧹 Activité Réinitialisée', description: 'Le bot affiche de nouveau son activité par défaut.' })] });
+            }
+
+            const type = ACTIVITY_TYPES[sub];
+            if (type === undefined) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.WARNING,
+                        title: '⚠️ Type d\'activité inconnu',
+                        description: `Usage : \`${PREFIX}${cmd} <playing|streaming|listening|watching|competing|custom> <texte> [url]\`\nExemple : \`${PREFIX}${cmd} playing SupremeBot\`\nPour désactiver : \`${PREFIX}${cmd} off\``
+                    })]
+                });
+            }
+
+            const text = args.slice(1).join(' ').trim();
+            if (!text) {
+                return message.reply({
+                    embeds: [makeEmbed({ color: COLORS.WARNING, title: '⚠️ Texte manquant', description: `Usage : \`${PREFIX}${cmd} ${sub} <texte>\`` })]
+                });
+            }
+
+            const streamUrl = type === 1 ? args.slice(1).find(a => /^https?:\/\//i.test(a)) : null;
+            if (type === 1 && !streamUrl) {
+                return message.reply({
+                    embeds: [makeEmbed({ color: COLORS.WARNING, title: '⚠️ URL requise', description: `Le mode **streaming** exige un lien (Twitch/YouTube).\nExemple : \`${PREFIX}${cmd} streaming Ma chaîne https://twitch.tv/exemple\`` })]
+                });
+            }
+
+            const rawText = args.slice(1).filter(part => part !== streamUrl).join(' ').trim();
+            if (!rawText) {
+                return message.reply({
+                    embeds: [makeEmbed({ color: COLORS.WARNING, title: '⚠️ Texte manquant', description: `Usage : \`${PREFIX}${cmd} ${sub} <texte>\`` })]
+                });
+            }
+
+            const activity = {
+                name: rawText.slice(0, 128),
+                type,
+                ...(type === 1 && streamUrl ? { url: streamUrl } : {})
+            };
+
+            client.user.setPresence({
+                activities: [activity],
+                status: db.botProfile.status || 'online'
+            });
+
+            db.botProfile.activity = { type, name: activity.name, url: streamUrl || null };
+            db.botProfile.updatedBy = message.author.id;
+            db.botProfile.updatedAt = new Date().toISOString();
+            saveData();
+
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '🎭 Activité du Bot Mise à Jour',
+                    description: `Statut affiché : **${ACTIVITY_NAMES[type] || 'Activité'} ${activity.name}**\n👤 Par : ${message.author}`
+                })]
+            });
+        }
+
+        // ─── +botstatus <online|idle|dnd|invisible> ────────────────────────
+        if (['botstatus', 'setstatus'].includes(cmd)) {
+            const map = { online: 'online', connecte: 'online', connected: 'online', idle: 'idle', absent: 'idle', dnd: 'dnd', busy: 'dnd', invisible: 'invisible', offline: 'invisible', off: 'invisible' };
+            const sub = args[0]?.toLowerCase();
+            const status = map[sub];
+
+            if (!status) {
+                return message.reply({
+                    embeds: [makeEmbed({
+                        color: COLORS.WARNING,
+                        title: '⚠️ Syntaxe',
+                        description: `Usage : \`${PREFIX}${cmd} <online|idle|dnd|invisible>\`\nStatut actuel : **${db.botProfile.status || 'online'}**`
+                    })]
+                });
+            }
+
+            const storedActivity = db.botProfile.activity && db.botProfile.activity.name
+                ? {
+                    name: db.botProfile.activity.name,
+                    type: db.botProfile.activity.type ?? 0,
+                    ...(db.botProfile.activity.type === 1 && db.botProfile.activity.url ? { url: db.botProfile.activity.url } : {})
+                }
+                : { name: `${db.prefix || PREFIX}help · Supreme Gestion`, type: 3 };
+
+            client.user.setPresence({ activities: [storedActivity], status });
+
+            db.botProfile.status = status;
+            db.botProfile.updatedBy = message.author.id;
+            db.botProfile.updatedAt = new Date().toISOString();
+            saveData();
+
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '🟢 Statut du Bot Mis à Jour',
+                    description: `Statut désormais : **${status}**\n👤 Par : ${message.author}`
+                })]
+            });
+        }
+
+        // ─── +botreset ─────────────────────────────────────────────────────
+        if (['botreset', 'resetbotprofile'].includes(cmd)) {
+            client.user.setPresence({
+                activities: [{ name: `${db.prefix || PREFIX}help · Supreme Gestion`, type: 3 }],
+                status: 'online'
+            });
+            db.botProfile = {
+                username: db.botProfile.username,
+                bio: db.botProfile.bio,
+                status: 'online',
+                activity: { type: null, name: null, url: null },
+                avatarFile: db.botProfile.avatarFile,
+                avatarHash: db.botProfile.avatarHash,
+                bannerFile: db.botProfile.bannerFile,
+                bannerHash: db.botProfile.bannerHash,
+                bannerMime: db.botProfile.bannerMime,
+                updatedBy: message.author.id,
+                updatedAt: new Date().toISOString()
+            };
+            saveData();
+            return message.reply({
+                embeds: [makeEmbed({
+                    color: COLORS.SUCCESS,
+                    title: '🔄 Profil Réinitialisé',
+                    description: 'Activité et statut remis par défaut. Avatar, bannière, pseudo et bio conservés.\nUtilise `+botbio off` pour vider la bio.',
+                    footer: 'Supreme Management'
+                })]
+            });
+        }
+
+        // ─── +botprofile ───────────────────────────────────────────────────
+        const profile = db.botProfile;
+        const presence = profile.activity && profile.activity.name
+            ? `**${ACTIVITY_NAMES[profile.activity.type] || 'Activité'}** ${profile.activity.name}`
+            : '*Activité par défaut*';
+        const avatarUrl = client.user.displayAvatarURL({ size: 1024 });
+
+        return message.reply({
+            embeds: [makeEmbed({
+                color: COLORS.PURPLE,
+                title: '🤖 Profil du Bot',
+                description: 'Configuration actuelle du compte du bot.\nSeuls les **Buyers** et les **Owners** peuvent la modifier.',
+                thumbnail: avatarUrl,
+                fields: [
+                    { name: '🏷️ Pseudo', value: client.user.username, inline: true },
+                    { name: '🟢 Statut', value: profile.status || 'online', inline: true },
+                    { name: '🎭 Activité', value: presence, inline: false },
+                    { name: '📝 Bio', value: profile.bio ? profile.bio.slice(0, 200) : '*Aucune bio personnalisée*', inline: false },
+                    { name: '🖼️ Avatar', value: profile.avatarFile ? `Sauvegardé : \`${profile.avatarFile}\`` : '*Par défaut*', inline: true },
+                    { name: '🎨 Bannière', value: profile.bannerFile ? `Sauvegardée : \`${profile.bannerFile}\`` : '*Par défaut*', inline: true },
+                    { name: '💾 Dernière modification', value: profile.updatedAt ? `<@${profile.updatedBy}> • <t:${Math.floor(new Date(profile.updatedAt).getTime() / 1000)}:R>` : '*Jamais modifié*', inline: false }
+                ],
+                footer: `Commandes : ${PREFIX}botavatar · ${PREFIX}botbanner · ${PREFIX}botname · ${PREFIX}botbio · ${PREFIX}botactivity · ${PREFIX}botstatus`
+            })]
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
     // MODULE BLACKLIST GLOBALE (+bl, +unbl)
     // ═══════════════════════════════════════════════════════════════════════
 
@@ -4896,7 +5458,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── +autologs ────────────────────────────────────────────────────────
     if (cmd === 'autologs') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
             return replyPermissionDenied(message, 'Permission Administrateur requise pour déployer l\'AutoLogs.');
         }
 
@@ -4966,7 +5528,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── +setlog / +setlogs <type> <#salon> ────────────────────────────────
     if (cmd === 'setlog' || cmd === 'setlogs') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && !isManager(message.member)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && !isManager(message.member)) {
             return replyPermissionDenied(message, 'Permission Administrateur ou Gestionnaire requise.');
         }
         const type = args[0]?.toLowerCase();
@@ -5001,7 +5563,7 @@ client.on('messageCreate', async (message) => {
 
     // Helper de bascule rapide pour les commandes de logs individuelles
     const handleIndividualLogToggle = async (logKey, logName) => {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && !isManager(message.member)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && !isManager(message.member)) {
             return replyPermissionDenied(message, 'Permission requise.');
         }
         const firstArg = args[0]?.toLowerCase();
@@ -5030,7 +5592,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── +autoperm ────────────────────────────────────────────────────────
     if (cmd === 'autoperm') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
             return replyPermissionDenied(message, 'Permission Administrateur requise pour AutoPerm.');
         }
 
@@ -5068,7 +5630,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── +automods ────────────────────────────────────────────────────────
     if (cmd === 'automods') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.ManageGuild) && !isOwner(message.author.id, message.guild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.ManageGuild) && !isOwner(message.author.id, message.guild)) {
             return replyPermissionDenied(message, 'Permission Gérer le serveur requise pour configurer l\'AutoMod.');
         }
 
@@ -5172,7 +5734,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── +captcha [setup #salon @role / off] ──────────────────────────────
     if (cmd === 'captcha') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
             return replyPermissionDenied(message, 'Permission Administrateur requise pour le captcha.');
         }
 
@@ -5231,7 +5793,7 @@ client.on('messageCreate', async (message) => {
 
     // ─── +counter [setup / off / update] ──────────────────────────────────
     if (cmd === 'counter' || cmd === 'compteur') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
+        if (!hasBotPermission(PermissionsBitField.Flags.Administrator) && !isOwner(message.author.id, message.guild)) {
             return replyPermissionDenied(message, 'Permission Administrateur requise pour les compteurs.');
         }
 
